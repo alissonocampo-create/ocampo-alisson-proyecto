@@ -295,6 +295,37 @@ def alertas_lotes_farmacia(
     return [dict(row) for row in rows]
 
 
+@router.get("/lotes-farmacia/por-vencer")
+def lotes_farmacia_por_vencer(
+    dias: int = Query(default=30, ge=1, le=365),
+    agrupado: bool = Query(default=False),
+    connection: sqlite3.Connection = Depends(get_db),
+) -> list[dict[str, object]] | dict[str, list[dict[str, object]]]:
+    rows = connection.execute(
+        """
+        SELECT l.*, p.nombre AS producto,
+               CASE WHEN l.vencimiento < date('now') THEN 1 ELSE 0 END AS vencido,
+               CASE WHEN l.vencimiento < date('now') THEN 'vencido' ELSE 'por_vencer' END AS estado
+        FROM lotes_farmacia l
+        JOIN productos_veterinarios p ON p.id = l.producto_id
+        WHERE l.vencimiento <= date('now', ?)
+        ORDER BY l.vencimiento, p.nombre COLLATE NOCASE
+        """,
+        (f"+{dias} days",),
+    ).fetchall()
+    resultado: list[dict[str, object]] = []
+    for row in rows:
+        item = dict(row)
+        item["vencido"] = bool(item["vencido"])
+        resultado.append(item)
+    if agrupado:
+        return {
+            "por_vencer": [item for item in resultado if not item["vencido"]],
+            "vencidos": [item for item in resultado if item["vencido"]],
+        }
+    return resultado
+
+
 @router.post(
     "/lotes-farmacia/",
     status_code=status.HTTP_201_CREATED,

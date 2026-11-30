@@ -4,7 +4,7 @@ from io import StringIO
 import sqlite3
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 
 from database import get_db
@@ -14,8 +14,10 @@ router = APIRouter(prefix="/reportes", tags=["Informes"])
 
 @router.get("/resumen")
 def resumen(
+    request: Request,
     connection: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, int | float]:
+    is_veterinarian = request.state.user["rol"] == "veterinario"
     appointments = connection.execute(
         """
         SELECT
@@ -34,7 +36,7 @@ def resumen(
         FROM productos_veterinarios
         """
     ).fetchone()
-    return {
+    report = {
         "citas_total": appointments["total"] or 0,
         "citas_programadas": appointments["programadas"] or 0,
         "citas_atendidas": appointments["atendidas"] or 0,
@@ -52,13 +54,33 @@ def resumen(
             WHERE vencimiento <= date('now', '+90 days')
             """
         ).fetchone()[0],
-        "valor_inventario": inventory["valor_inventario"],
     }
+    if not is_veterinarian:
+        billing = connection.execute(
+            """
+            SELECT COUNT(*) AS pendientes, ROUND(COALESCE(SUM(saldo), 0), 2) AS saldo
+            FROM (
+                SELECT f.id, MAX(f.total - COALESCE(SUM(p.monto), 0), 0) AS saldo
+                FROM facturas f
+                LEFT JOIN pagos_factura p ON p.factura_id = f.id
+                GROUP BY f.id
+                HAVING saldo > 0
+            )
+            """
+        ).fetchone()
+        report.update(
+            {
+                "valor_inventario": inventory["valor_inventario"],
+                "facturas_pendientes": billing["pendientes"],
+                "saldo_facturas_pendientes": billing["saldo"],
+            }
+        )
+    return report
 
 
 @router.get("/descargar")
 def descargar_informe(
-    tipo: Literal["citas", "vacunas", "inventario"],
+    tipo: Literal["citas", "vacunas", "inventario", "cobros"],
     connection: sqlite3.Connection = Depends(get_db),
 ) -> Response:
     queries = {
@@ -91,6 +113,20 @@ def descargar_informe(
             ORDER BY p.nombre COLLATE NOCASE, l.vencimiento
             """,
         ),
+        "cobros": (
+            "Facturas y cobros",
+            """
+            SELECT f.folio, f.creada_en, d.nombre, m.nombre, f.concepto,
+                   f.total, ROUND(COALESCE(SUM(p.monto), 0), 2) AS pagado,
+                   ROUND(MAX(f.total - COALESCE(SUM(p.monto), 0), 0), 2) AS saldo
+            FROM facturas f
+            JOIN duenos d ON d.id = f.dueno_id
+            LEFT JOIN mascotas m ON m.id = f.mascota_id
+            LEFT JOIN pagos_factura p ON p.factura_id = f.id
+            GROUP BY f.id
+            ORDER BY f.creada_en DESC, f.id DESC
+            """,
+        ),
     }
     _, query = queries[tipo]
     output = StringIO()
@@ -99,6 +135,10 @@ def descargar_informe(
         writer.writerow(("Fecha y hora", "Mascota", "Veterinario", "Motivo", "Estado"))
     elif tipo == "vacunas":
         writer.writerow(("Mascota", "Vacuna", "Fecha aplicada", "Próxima dosis"))
+    elif tipo == "cobros":
+        writer.writerow(
+            ("Folio", "Fecha", "Dueño", "Mascota", "Concepto", "Total", "Pagado", "Saldo")
+        )
     else:
         writer.writerow(
             (

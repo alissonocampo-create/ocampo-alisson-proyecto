@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 import database
 import main
 from main import app
+from routers.mascotas import REFERENCIAS_MASCOTA
 
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "crear_bd.sql"
 
@@ -37,6 +38,11 @@ def test_inicializar_crea_base_nueva_desde_sql(
             "sesiones",
             "lotes_farmacia",
             "intentos_acceso",
+            "consultas",
+            "facturas",
+            "pagos_factura",
+            "hospitalizaciones",
+            "notas_hospitalizacion",
         } <= tables
         user_columns = {
             row[1] for row in connection.execute("PRAGMA table_info(usuarios)")
@@ -155,6 +161,50 @@ def test_sistema_requiere_sesion_para_datos_clinicos(client: TestClient) -> None
     assert response.status_code == 401
 
 
+def test_favicon_es_publico_sin_sesion(client: TestClient) -> None:
+    client.cookies.clear()
+    response = client.get("/favicon.ico")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("image/x-icon")
+    assert response.content[:4] == b"\x00\x00\x01\x00"
+
+
+def test_validaciones_de_api_se_muestran_en_espanol(client: TestClient) -> None:
+    response = client.post("/mascotas/", json={})
+    assert response.status_code == 422
+    messages = [error["msg"] for error in response.json()["detail"]]
+    assert messages
+    assert all("campo" in message.lower() or "falta" in message.lower() for message in messages)
+    assert all("field required" not in message.lower() for message in messages)
+
+    invalid_date = client.post(
+        "/mascotas/",
+        json={
+            "nombre": "Nube",
+            "especie": "perro",
+            "dueno_id": 1,
+            "fecha_nacimiento": "ayer",
+        },
+    )
+    assert invalid_date.status_code == 422
+    assert any("fecha" in error["msg"].lower() for error in invalid_date.json()["detail"])
+
+
+    empty_name = client.post(
+        "/mascotas/",
+        json={"nombre": "   ", "especie": "perro", "dueno_id": 1},
+    )
+    assert empty_name.status_code == 422
+    assert "vac\u00edo" in empty_name.json()["detail"][0]["msg"].lower()
+
+    invalid_format = client.post(
+        "/mascotas/",
+        json={"nombre": "Nube", "especie": "loro", "dueno_id": 1},
+    )
+    assert invalid_format.status_code == 422
+    assert any("opci\u00f3n v\u00e1lida" in error["msg"].lower() for error in invalid_format.json()["detail"])
+
+
 def test_autenticacion_expone_rol_sin_publicar_password_hash(
     client: TestClient,
 ) -> None:
@@ -237,6 +287,447 @@ def test_citas_vacunas_y_alertas_de_lotes(client: TestClient) -> None:
         record["numero_lote"] == "TEST-2026"
         for record in client.get("/lotes-farmacia/alertas").json()
     )
+    por_vencer_records = client.get("/lotes-farmacia/por-vencer?dias=30").json()
+    assert any(
+        record["numero_lote"] == "TEST-2026" and record["vencido"] is True
+        for record in por_vencer_records
+    )
+
+
+def test_lotes_farmacia_por_vencer(client: TestClient) -> None:
+    product = client.get("/productos-veterinarios/").json()[0]
+    today = date.today()
+
+    lote_vencido = client.post(
+        "/lotes-farmacia/",
+        json={
+            "producto_id": product["id"],
+            "numero_lote": "LOTE-VENCIDO-01",
+            "proveedor": "Lab A",
+            "vencimiento": (today - timedelta(days=10)).isoformat(),
+            "stock": 5,
+        },
+    )
+    assert lote_vencido.status_code == 201
+
+    lote_proximo = client.post(
+        "/lotes-farmacia/",
+        json={
+            "producto_id": product["id"],
+            "numero_lote": "LOTE-PROXIMO-15D",
+            "proveedor": "Lab B",
+            "vencimiento": (today + timedelta(days=15)).isoformat(),
+            "stock": 10,
+        },
+    )
+    assert lote_proximo.status_code == 201
+
+    lote_lejano = client.post(
+        "/lotes-farmacia/",
+        json={
+            "producto_id": product["id"],
+            "numero_lote": "LOTE-LEJANO-60D",
+            "proveedor": "Lab C",
+            "vencimiento": (today + timedelta(days=60)).isoformat(),
+            "stock": 20,
+        },
+    )
+    assert lote_lejano.status_code == 201
+
+    res_default = client.get("/lotes-farmacia/por-vencer")
+    assert res_default.status_code == 200
+    lotes_30 = res_default.json()
+    assert isinstance(lotes_30, list)
+
+    numeros_30 = [l["numero_lote"] for l in lotes_30]
+    assert "LOTE-VENCIDO-01" in numeros_30
+    assert "LOTE-PROXIMO-15D" in numeros_30
+    assert "LOTE-LEJANO-60D" not in numeros_30
+
+    vencido_item = next(l for l in lotes_30 if l["numero_lote"] == "LOTE-VENCIDO-01")
+    assert vencido_item["vencido"] is True
+    assert vencido_item["estado"] == "vencido"
+    assert vencido_item["producto"] == product["nombre"]
+
+    proximo_item = next(l for l in lotes_30 if l["numero_lote"] == "LOTE-PROXIMO-15D")
+    assert proximo_item["vencido"] is False
+    assert proximo_item["estado"] == "por_vencer"
+
+    fechas = [l["vencimiento"] for l in lotes_30]
+    assert fechas == sorted(fechas)
+
+    res_90 = client.get("/lotes-farmacia/por-vencer?dias=90")
+    assert res_90.status_code == 200
+    numeros_90 = [l["numero_lote"] for l in res_90.json()]
+    assert "LOTE-LEJANO-60D" in numeros_90
+
+    res_group = client.get("/lotes-farmacia/por-vencer?dias=30&agrupado=true")
+    assert res_group.status_code == 200
+    grouped = res_group.json()
+    assert "por_vencer" in grouped and "vencidos" in grouped
+    assert any(l["numero_lote"] == "LOTE-VENCIDO-01" for l in grouped["vencidos"])
+    assert any(l["numero_lote"] == "LOTE-PROXIMO-15D" for l in grouped["por_vencer"])
+
+
+def test_historial_clinico_consulta_y_vincula_cita(client: TestClient) -> None:
+    appointment = client.post(
+        "/citas/",
+        json={
+            "mascota_id": 1,
+            "veterinario_id": 1,
+            "fecha_hora": "2099-04-15T10:00",
+            "motivo": "Revisión general",
+        },
+    )
+    assert appointment.status_code == 201
+    consultation = client.post(
+        "/consultas/",
+        json={
+            "mascota_id": 1,
+            "veterinario_id": 1,
+            "cita_id": appointment.json()["id"],
+            "fecha_hora": "2099-04-15T10:15",
+            "peso_kg": 12.5,
+            "temperatura_c": 38.4,
+            "motivo": "Control de rutina",
+            "hallazgos": "Buen estado general.",
+            "diagnostico": "Paciente estable.",
+            "indicaciones": "Control anual.",
+            "proxima_revision": "2099-10-15",
+        },
+    )
+    assert consultation.status_code == 201
+    assert consultation.json()["mascota"] == "Luna"
+    assert consultation.json()["veterinario"] == "Dra. Sofía Martínez"
+    assert consultation.json()["cita_id"] == appointment.json()["id"]
+    assert client.get("/consultas/?mascota_id=1").json()[0]["diagnostico"] == (
+        "Paciente estable."
+    )
+    invalid_link = client.post(
+        "/consultas/",
+        json={
+            "mascota_id": 2,
+            "veterinario_id": 1,
+            "cita_id": appointment.json()["id"],
+            "fecha_hora": "2099-04-15T10:15",
+            "motivo": "Consulta sin vínculo válido",
+        },
+    )
+    assert invalid_link.status_code == 404
+    assert client.post(
+        "/consultas/",
+        json={
+            "mascota_id": 1,
+            "veterinario_id": 1,
+            "fecha_hora": "2099-04-15T10:15",
+            "peso_kg": 0,
+            "motivo": "Peso no válido",
+        },
+    ).status_code == 422
+
+
+def test_hospitalizacion_seguimiento_alta_y_reingreso(client: TestClient) -> None:
+    admission = client.post(
+        "/hospitalizaciones/",
+        json={
+            "mascota_id": 1,
+            "veterinario_id": 1,
+            "motivo": "  Observación por recuperación  ",
+            "espacio": " Jaula 2 ",
+        },
+    )
+    assert admission.status_code == 201
+    stay = admission.json()
+    assert stay["mascota"] == "Luna"
+    assert stay["motivo"] == "Observación por recuperación"
+    assert stay["espacio"] == "Jaula 2"
+    assert stay["alta_en"] is None
+    assert stay["notas"] == []
+
+    duplicate = client.post(
+        "/hospitalizaciones/",
+        json={
+            "mascota_id": 1,
+            "veterinario_id": 1,
+            "motivo": "Segundo ingreso simultáneo",
+            "espacio": "Jaula 3",
+        },
+    )
+    assert duplicate.status_code == 409
+    assert len(client.get("/hospitalizaciones/?activas=true").json()) == 1
+
+    note = client.post(
+        f"/hospitalizaciones/{stay['id']}/notas",
+        json={
+            "veterinario_id": 1,
+            "temperatura_c": 38.2,
+            "peso_kg": 12.4,
+            "nota": "  Tolera alimentos y permanece estable.  ",
+        },
+    )
+    assert note.status_code == 201
+    assert note.json()["notas"][0]["nota"] == "Tolera alimentos y permanece estable."
+    assert note.json()["notas"][0]["temperatura_c"] == 38.2
+    assert note.json()["notas"][0]["peso_kg"] == 12.4
+
+    invalid_note = client.post(
+        f"/hospitalizaciones/{stay['id']}/notas",
+        json={"veterinario_id": 1, "nota": "   "},
+    )
+    assert invalid_note.status_code == 422
+
+    discharged = client.post(
+        f"/hospitalizaciones/{stay['id']}/alta",
+        json={"resumen_alta": "  Continuar tratamiento en casa y volver a control.  "},
+    )
+    assert discharged.status_code == 200
+    assert discharged.json()["alta_en"] is not None
+    assert discharged.json()["resumen_alta"] == (
+        "Continuar tratamiento en casa y volver a control."
+    )
+    assert client.get("/hospitalizaciones/?activas=true").json() == []
+    assert client.post(
+        f"/hospitalizaciones/{stay['id']}/notas",
+        json={"veterinario_id": 1, "nota": "Seguimiento posterior al alta"},
+    ).status_code == 409
+
+    readmission = client.post(
+        "/hospitalizaciones/",
+        json={
+            "mascota_id": 1,
+            "veterinario_id": 1,
+            "motivo": "Nuevo ingreso después del alta",
+            "espacio": "Jaula 1",
+        },
+    )
+    assert readmission.status_code == 201
+    assert len(client.get("/hospitalizaciones/").json()) == 2
+
+
+def test_facturar_hospitalizacion_crea_cobro_con_folio(client: TestClient) -> None:
+    admission = client.post(
+        "/hospitalizaciones/",
+        json={
+            "mascota_id": 1,
+            "veterinario_id": 1,
+            "motivo": "Observación postoperatoria",
+            "espacio": "Jaula 4",
+        },
+    )
+    assert admission.status_code == 201
+    stay_id = admission.json()["id"]
+    assert client.post(
+        f"/hospitalizaciones/{stay_id}/facturar",
+        json={"precio_servicio": "480.50", "pago_inicial": "100.00"},
+    ).status_code == 409
+
+    discharged = client.post(
+        f"/hospitalizaciones/{stay_id}/alta",
+        json={"resumen_alta": "Alta con reposo en casa."},
+    )
+    assert discharged.status_code == 200
+
+    billed = client.post(
+        f"/hospitalizaciones/{stay_id}/facturar",
+        json={
+            "precio_servicio": "480.50",
+            "pago_inicial": "100.00",
+            "metodo_pago": "efectivo",
+        },
+    )
+    assert billed.status_code == 201
+    invoice = billed.json()
+    assert invoice["hospitalizacion_id"] == stay_id
+    assert invoice["folio"].startswith(f"ZV-{date.today():%Y%m%d}-")
+    assert invoice["total"] == 480.5
+    assert invoice["pagado"] == 100.0
+
+    stored = client.get(f"/facturas/{invoice['id']}")
+    assert stored.status_code == 200
+    assert stored.json()["concepto"] == "Hospitalización de Luna"
+    assert stored.json()["estado_pago"] == "parcial"
+    assert stored.json()["saldo"] == 380.5
+    assert client.post(
+        f"/hospitalizaciones/{stay_id}/facturar",
+        json={"precio_servicio": "480.50"},
+    ).status_code == 409
+
+
+def test_hospitalizacion_rechaza_datos_y_referencias_invalidas(
+    client: TestClient,
+) -> None:
+    assert client.post(
+        "/hospitalizaciones/",
+        json={
+            "mascota_id": 9999,
+            "veterinario_id": 1,
+            "motivo": "Mascota inexistente",
+            "espacio": "Jaula",
+        },
+    ).status_code == 404
+    assert client.post(
+        "/hospitalizaciones/",
+        json={
+            "mascota_id": 1,
+            "veterinario_id": 9999,
+            "motivo": "Veterinario inexistente",
+            "espacio": "Jaula",
+        },
+    ).status_code == 404
+    assert client.post(
+        "/hospitalizaciones/",
+        json={
+            "mascota_id": 1,
+            "veterinario_id": 1,
+            "motivo": " ",
+            "espacio": "Jaula",
+        },
+    ).status_code == 422
+
+
+def test_factura_venta_inventario_abonos_y_reporte(client: TestClient) -> None:
+    product = client.get("/productos-veterinarios/").json()[0]
+    original_stock = product["stock"]
+    unit_price = product["precio"]
+    invoice = client.post(
+        "/facturas/",
+        json={
+            "dueno_id": 1,
+            "mascota_id": 1,
+            "producto_id": product["id"],
+            "concepto": "Venta de farmacia",
+            "cantidad": 2,
+            "pago_inicial": round(unit_price, 2),
+            "metodo_pago": "efectivo",
+        },
+    )
+    assert invoice.status_code == 201
+    invoice_data = invoice.json()
+    assert invoice_data["folio"].startswith("ZV-")
+    assert invoice_data["concepto"] == product["nombre"]
+    assert invoice_data["total"] == round(unit_price * 2, 2)
+    assert invoice_data["pagado"] == round(unit_price, 2)
+    assert invoice_data["estado_pago"] == "parcial"
+    assert invoice_data["saldo"] == round(unit_price, 2)
+    updated_product = client.get(
+        f"/productos-veterinarios/{product['id']}"
+    ).json()
+    assert updated_product["stock"] == original_stock - 2
+
+    paid = client.post(
+        f"/facturas/{invoice_data['id']}/pagos",
+        json={"monto": round(unit_price, 2), "metodo": "transferencia"},
+    )
+    assert paid.status_code == 201
+    assert paid.json()["estado_pago"] == "pagada"
+    assert paid.json()["saldo"] == 0
+    overpayment = client.post(
+        f"/facturas/{invoice_data['id']}/pagos",
+        json={"monto": 1, "metodo": "efectivo"},
+    )
+    assert overpayment.status_code == 422
+    detail = client.get(f"/facturas/{invoice_data['id']}")
+    assert len(detail.json()["pagos"]) == 2
+
+    service = client.post(
+        "/facturas/",
+        json={
+            "dueno_id": 1,
+            "mascota_id": 1,
+            "concepto": "Consulta general",
+            "precio_servicio": "250.00",
+            "pago_inicial": "0.00",
+        },
+    )
+    assert service.status_code == 201
+    assert service.json()["estado_pago"] == "pendiente"
+    report = client.get("/reportes/resumen").json()
+    assert report["facturas_pendientes"] == 1
+    assert report["saldo_facturas_pendientes"] == 250
+    export = client.get("/reportes/descargar?tipo=cobros")
+    assert export.status_code == 200
+    assert "Consulta general" in export.text
+
+
+def test_factura_rechaza_abono_excesivo_y_stock_insuficiente(
+    client: TestClient,
+) -> None:
+    product = client.get("/productos-veterinarios/").json()[0]
+    stock = product["stock"]
+    invoice_count = len(client.get("/facturas/").json())
+    unavailable = client.post(
+        "/facturas/",
+        json={
+            "dueno_id": 1,
+            "producto_id": product["id"],
+            "concepto": "Producto sin existencias",
+            "cantidad": stock + 1,
+        },
+    )
+    assert unavailable.status_code == 409
+    assert client.get(f"/productos-veterinarios/{product['id']}").json()["stock"] == stock
+    assert len(client.get("/facturas/").json()) == invoice_count
+
+    overpaid = client.post(
+        "/facturas/",
+        json={
+            "dueno_id": 1,
+            "concepto": "Servicio de prueba",
+            "precio_servicio": "100.00",
+            "pago_inicial": "100.01",
+        },
+    )
+    assert overpaid.status_code == 422
+    assert len(client.get("/facturas/").json()) == invoice_count
+
+
+def test_recepcion_puede_cobrar_pero_no_crear_consultas(
+    client: TestClient,
+) -> None:
+    created = client.post(
+        "/auth/usuarios",
+        json={
+            "nombre_usuario": "cobros1",
+            "correo": "cobros@example.test",
+            "nombre_completo": "Recepción cobros",
+            "password": "ClaveSegura2026!",
+            "rol": "recepcion",
+        },
+    )
+    assert created.status_code == 201
+    client.post("/auth/logout")
+    assert client.post(
+        "/auth/login",
+        json={"nombre_usuario": "cobros1", "password": "ClaveSegura2026!"},
+    ).status_code == 200
+    assert client.post(
+        "/facturas/",
+        json={
+            "dueno_id": 1,
+            "concepto": "Consulta general",
+            "precio_servicio": 100,
+        },
+    ).status_code == 201
+    assert client.post(
+        "/consultas/",
+        json={
+            "mascota_id": 1,
+            "veterinario_id": 1,
+            "fecha_hora": "2099-04-15T10:15",
+            "motivo": "Consulta restringida",
+        },
+    ).status_code == 403
+    assert client.get("/consultas/").status_code == 403
+    assert client.get("/hospitalizaciones/").status_code == 403
+    assert client.post(
+        "/hospitalizaciones/",
+        json={
+            "mascota_id": 1,
+            "veterinario_id": 1,
+            "motivo": "Acceso restringido",
+            "espacio": "Jaula",
+        },
+    ).status_code == 403
 
 
 def test_reportes_csv_y_respaldo_sqlite(client: TestClient, tmp_path: Path) -> None:
@@ -318,6 +809,86 @@ def test_recepcion_no_puede_administrar_usuarios_ni_modificar_farmacia(
             "stock": 1,
         },
     ).status_code == 403
+
+
+def _iniciar_sesion_con_perfil(
+    client: TestClient, nombre_usuario: str, rol: str
+) -> None:
+    created = client.post(
+        "/auth/usuarios",
+        json={
+            "nombre_usuario": nombre_usuario,
+            "correo": f"{nombre_usuario}@example.test",
+            "nombre_completo": f"Usuario {nombre_usuario}",
+            "password": "ClaveSegura2026!",
+            "rol": rol,
+        },
+    )
+    assert created.status_code == 201
+    assert client.post("/auth/logout").status_code == 204
+    login = client.post(
+        "/auth/login",
+        json={"nombre_usuario": nombre_usuario, "password": "ClaveSegura2026!"},
+    )
+    assert login.status_code == 200
+    assert login.json()["rol"] == rol
+
+
+def test_veterinario_no_accede_a_cobros_y_resumen_sin_datos_financieros(
+    client: TestClient,
+) -> None:
+    _iniciar_sesion_con_perfil(client, "vet_finanzas", "veterinario")
+
+    for path in ("/facturas/", "/facturas/1", "/reportes/descargar?tipo=cobros"):
+        denied = client.get(path)
+        assert denied.status_code == 403
+        assert denied.json()["detail"] == (
+            "Los cobros y datos financieros están disponibles para recepción "
+            "y administración."
+        )
+
+    summary = client.get("/reportes/resumen")
+    assert summary.status_code == 200
+    assert {"citas_programadas", "vacunas_proximas", "lotes_por_vencer"} <= (
+        summary.json().keys()
+    )
+    assert not {
+        "valor_inventario",
+        "facturas_pendientes",
+        "saldo_facturas_pendientes",
+    } & summary.json().keys()
+    assert client.get("/mascotas/").status_code == 200
+    assert client.get("/duenos/").status_code == 200
+
+
+def test_recepcion_conserva_acceso_a_facturas_e_informe_de_cobros(
+    client: TestClient,
+) -> None:
+    _iniciar_sesion_con_perfil(client, "recepcion_finanzas", "recepcion")
+
+    assert client.get("/facturas/").status_code == 200
+    assert client.get("/reportes/descargar?tipo=cobros").status_code == 200
+    summary = client.get("/reportes/resumen")
+    assert summary.status_code == 200
+    assert {
+        "valor_inventario",
+        "facturas_pendientes",
+        "saldo_facturas_pendientes",
+    } <= summary.json().keys()
+
+
+def test_administracion_conserva_acceso_a_facturas_e_informe_de_cobros(
+    client: TestClient,
+) -> None:
+    assert client.get("/facturas/").status_code == 200
+    assert client.get("/reportes/descargar?tipo=cobros").status_code == 200
+    summary = client.get("/reportes/resumen")
+    assert summary.status_code == 200
+    assert {
+        "valor_inventario",
+        "facturas_pendientes",
+        "saldo_facturas_pendientes",
+    } <= summary.json().keys()
 
 
 def test_inicio_muestra_sistema_visual(client: TestClient) -> None:
@@ -618,6 +1189,87 @@ def test_actualizar_y_eliminar_mascota(client: TestClient) -> None:
     deleted = client.delete(f"/mascotas/{mascota_id}")
     assert deleted.status_code == 204
     assert client.get(f"/mascotas/{mascota_id}").status_code == 404
+
+
+def test_eliminar_mascota_con_historial_muestra_detalle_y_conserva_registros(
+    client: TestClient,
+) -> None:
+    created = client.post(
+        "/mascotas/",
+        json={"nombre": "Max", "especie": "perro", "dueno_id": 1},
+    )
+    assert created.status_code == 201
+    mascota_id = created.json()["id"]
+
+    with sqlite3.connect(database.DATABASE_PATH) as connection:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute(
+            "INSERT INTO citas (mascota_id, veterinario_id, fecha_hora, motivo) "
+            "VALUES (?, 1, '2099-06-01T09:00', 'Control')",
+            (mascota_id,),
+        )
+        connection.executemany(
+            "INSERT INTO consultas (mascota_id, veterinario_id, fecha_hora, motivo) "
+            "VALUES (?, 1, ?, 'Consulta de prueba')",
+            [(mascota_id, "2099-06-01T10:00"), (mascota_id, "2099-06-02T10:00")],
+        )
+        connection.execute(
+            "INSERT INTO vacunas_aplicadas (mascota_id, vacuna, fecha) "
+            "VALUES (?, 'Vacuna de prueba', '2026-11-30')",
+            (mascota_id,),
+        )
+        connection.execute(
+            "INSERT INTO tratamientos (mascota_id, nombre, indicaciones, fecha_inicio) "
+            "VALUES (?, 'Tratamiento de prueba', 'Según indicación', '2026-11-30')",
+            (mascota_id,),
+        )
+        connection.execute(
+            "INSERT INTO hospitalizaciones (mascota_id, veterinario_id, motivo, espacio) "
+            "VALUES (?, 1, 'Observación', 'Jaula 1')",
+            (mascota_id,),
+        )
+        connection.execute(
+            "INSERT INTO procedimientos (mascota_id, veterinario_id, procedimiento, fecha_hora) "
+            "VALUES (?, 1, 'Procedimiento de prueba', '2099-06-03T10:00')",
+            (mascota_id,),
+        )
+        connection.execute(
+            "INSERT INTO pruebas_laboratorio (mascota_id, veterinario_id, prueba) "
+            "VALUES (?, 1, 'Prueba de laboratorio')",
+            (mascota_id,),
+        )
+        connection.execute(
+            "INSERT INTO facturas (dueno_id, mascota_id, concepto, total) "
+            "VALUES (1, ?, 'Factura de prueba', 100)",
+            (mascota_id,),
+        )
+
+    response = client.delete(f"/mascotas/{mascota_id}")
+
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail.startswith("No se puede eliminar a Max porque tiene registros vinculados:")
+    for registro in (
+        "1 cita",
+        "2 consultas",
+        "1 vacuna aplicada",
+        "1 tratamiento",
+        "1 hospitalización",
+        "1 procedimiento",
+        "1 prueba de laboratorio",
+        "1 factura",
+    ):
+        assert registro in detail
+    assert "El historial clínico y las facturas se conservarán." in detail
+
+    with sqlite3.connect(database.DATABASE_PATH) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM mascotas WHERE id = ?", (mascota_id,)
+        ).fetchone()[0] == 1
+        for tabla, _, _ in REFERENCIAS_MASCOTA:
+            assert connection.execute(
+                f"SELECT COUNT(*) FROM {tabla} WHERE mascota_id = ?", (mascota_id,)
+            ).fetchone()[0] == (2 if tabla == "consultas" else 1)
 
 
 def test_consulta_de_registro_inexistente_devuelve_404(client: TestClient) -> None:

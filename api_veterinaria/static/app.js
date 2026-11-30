@@ -6,9 +6,18 @@ const state = {
   foods: [],
   treatments: [],
   appointments: [],
+  consultations: [],
+  hospitalizations: [],
+  laboratory: [],
+  procedures: [],
+  expenses: [],
+  audit: [],
+  invoices: [],
   vaccines: [],
+  reminders: [],
   veterinarians: [],
   lots: [],
+  expiringLots: [],
   users: [],
   report: {},
   user: null,
@@ -18,15 +27,17 @@ const state = {
   treatmentSpeciesFilter: "",
 };
 
+
 const $ = (selector) => document.querySelector(selector);
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme;
+  if (state.view === "dashboard") window.scrollTo(0, 0);
   $("#theme-dark-button").setAttribute("aria-pressed", String(theme === "dark"));
   $("#theme-light-button").setAttribute("aria-pressed", String(theme === "light"));
   document.querySelector('meta[name="theme-color"]').content =
-    theme === "dark" ? "#111d2b" : "#edf4fc";
+    theme === "dark" ? "#111d2b" : "#fff7fc";
   try {
-    window.localStorage.setItem("zeus-vet-theme", theme);
+    window.localStorage.setItem("zeus-vet-theme-pastel", theme);
   } catch (error) {
     console.warn("No se pudo guardar la preferencia de apariencia.", error);
   }
@@ -34,7 +45,7 @@ function setTheme(theme) {
 
 let savedTheme = "light";
 try {
-  const preference = window.localStorage.getItem("zeus-vet-theme");
+  const preference = window.localStorage.getItem("zeus-vet-theme-pastel");
   if (preference === "dark" || preference === "light") savedTheme = preference;
 } catch (error) {
   console.warn("No se pudo leer la preferencia de apariencia.", error);
@@ -71,6 +82,21 @@ const categoryLabels = {
   concentrado: "Concentrado", humedo: "Húmedo", premio: "Premio",
   suplemento: "Suplemento", dieta_especial: "Dieta especial",
 };
+const expenseCategoryLabels = {
+  insumos: "Insumos",
+  medicamentos: "Medicamentos",
+  servicios: "Servicios",
+  salarios: "Salarios",
+  mantenimiento: "Mantenimiento",
+  alquiler: "Alquiler",
+  transporte: "Transporte",
+  otro: "Otro",
+};
+const expensePaymentLabels = {
+  efectivo: "Efectivo",
+  tarjeta: "Tarjeta",
+  transferencia: "Transferencia",
+};
 const inventoryCategoryOrder = {
   accessory: ["collar", "correa", "juguete", "ropa", "cama", "transporte", "otro"],
   product: ["medicamento", "pastilla", "shampoo", "higiene", "otro"],
@@ -80,6 +106,10 @@ const speciesTargetLabels = { perro: "Perro", gato: "Gato", ave: "Ave", universa
 const lifeStageLabels = { cachorro: "Cachorro", adulto: "Adulto", senior: "Senior", todas: "Todas las etapas" };
 const treatmentStatusLabels = {
   recetado: "Recetado", en_curso: "En curso", completado: "Completado", suspendido: "Suspendido",
+};
+const anesthesiaLabels = {
+  general: "General", local: "Local", regional: "Regional",
+  sedacion: "Sedación", otra: "Otra", no_aplica: "No aplica",
 };
 const catalogPhotos = {
   dogFood: {
@@ -186,6 +216,28 @@ function normalize(value) {
   return String(value ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 }
 
+function buscarGlobalEnClinica(query) {
+  const term = normalize(query.trim());
+  if (!term) return;
+  const targets = [
+    { view: "pets", input: "#pets-search", records: state.pets, text: (pet) => [pet.nombre, pet.especie, pet.raza, ownerName(pet.dueno_id)].join(" ") },
+    { view: "owners", input: "#owners-search", records: state.owners, text: (owner) => [owner.nombre, owner.telefono, owner.direccion].join(" ") },
+    { view: "accessories", input: "#accessories-search", records: state.accessories, text: (item) => [item.nombre, item.categoria, item.descripcion].join(" ") },
+    { view: "products", input: "#products-search", records: state.products, text: (item) => [item.nombre, item.categoria, item.descripcion].join(" ") },
+    { view: "foods", input: "#foods-search", records: state.foods, text: (item) => [item.nombre, item.categoria, item.especie].join(" ") },
+    { view: "treatments", input: "#treatments-search", records: state.treatments, text: (item) => [item.nombre, item.indicaciones].join(" ") },
+  ];
+  const match = targets.find((target) => target.records.some((record) => normalize(target.text(record)).includes(term)));
+  if (!match) {
+    toast("No se encontraron coincidencias en los catálogos principales.");
+    return;
+  }
+  showView(match.view);
+  const input = $(match.input);
+  input.value = query.trim();
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 function initials(name) {
   return String(name ?? "")
     .trim()
@@ -259,7 +311,10 @@ async function api(path, options = {}) {
 }
 
 function showView(view) {
+  if (view === "billing" && state.user?.rol === "veterinario") view = "dashboard";
   state.view = view;
+  window.scrollTo(0, 0);
+  document.body.classList.toggle("dashboard-active", view === "dashboard");
   document.querySelectorAll(".view-section").forEach((section) => section.classList.add("hidden"));
   $(`#${view}-view`).classList.remove("hidden");
   document.querySelectorAll(".nav-item").forEach((item) => {
@@ -271,7 +326,10 @@ function showView(view) {
   const labels = {
     dashboard: "Resumen", pets: "Mascotas", owners: "Dueños",
     accessories: "Tienda", products: "Farmacia", treatments: "Tratamientos",
-    foods: "Nutrición", agenda: "Agenda y vacunas", reports: "Informes y seguridad",
+    foods: "Nutrición", consultations: "Historial clínico",
+    hospitalizations: "Hospitalización", laboratory: "Laboratorio",
+    procedures: "Cirugías y procedimientos", billing: "Finanzas",
+    agenda: "Agenda y vacunas", reports: "Informes y seguridad",
   };
   $("#breadcrumb-current").textContent = labels[view];
   render();
@@ -280,7 +338,13 @@ function showView(view) {
 function renderStats() {
   $("#owner-stat").textContent = state.owners.length;
   $("#pet-stat").textContent = state.pets.length;
-  $("#species-stat").textContent = new Set(state.pets.map((pet) => pet.especie)).size;
+  if ($("#species-stat")) {
+    $("#species-stat").textContent = new Set(state.pets.map((pet) => pet.especie)).size;
+  }
+  $("#store-stat").textContent = state.accessories.length;
+  $("#appointments-stat").textContent = state.appointments.filter(
+    (appointment) => appointment.estado === "programada",
+  ).length;
   $("#pet-nav-count").textContent = state.pets.length;
   $("#owner-nav-count").textContent = state.owners.length;
   $("#pets-heading-count").textContent = state.pets.length;
@@ -289,6 +353,42 @@ function renderStats() {
     const count = state[resource.key].length;
     $(`#${key}-nav-count`).textContent = count;
     $(`#${resource.key}-heading-count`).textContent = count;
+  }
+
+  const expiringLotsList = Array.isArray(state.expiringLots)
+    ? state.expiringLots
+    : (state.expiringLots?.por_vencer || []);
+  const porVencerCount = expiringLotsList.filter((lot) => !lot.vencido).length;
+  const vencidosCount = expiringLotsList.filter((lot) => lot.vencido).length;
+
+  let expiringCard = $("#expiring-lots-card");
+  if (!expiringCard) {
+    const statsGrid = $("#dashboard-view .stats-grid");
+    if (statsGrid) {
+      expiringCard = document.createElement("article");
+      expiringCard.className = "stat-card";
+      expiringCard.id = "expiring-lots-card";
+      expiringCard.setAttribute("data-go", "products");
+      expiringCard.style.cursor = "pointer";
+      expiringCard.title = "Ver farmacia";
+      expiringCard.innerHTML = `
+        <div class="stat-icon stat-icon-orange"><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2Zm0 18a8 8 0 1 1 8-8 8 8 0 0 1-8 8Zm.5-13H11v6l5.2 3.1.8-1.2-4.5-2.7Z"/></svg></div>
+        <span class="stat-label">Lotes por vencer (30 d\u00edas)</span>
+        <strong class="stat-value" id="expiring-lots-stat">\u2014</strong>
+        <span class="stat-note" id="expiring-lots-note">Farmacia veterinaria</span>
+      `;
+      expiringCard.addEventListener("click", () => showView("products"));
+      statsGrid.appendChild(expiringCard);
+    }
+  }
+
+  const statEl = $("#expiring-lots-stat");
+  if (statEl) statEl.textContent = porVencerCount;
+  const noteEl = $("#expiring-lots-note");
+  if (noteEl) {
+    noteEl.textContent = vencidosCount > 0
+      ? `${vencidosCount} ya vencido${vencidosCount > 1 ? "s" : ""} \u00b7 Farmacia`
+      : "Farmacia veterinaria";
   }
 }
 
@@ -355,11 +455,43 @@ function setEmptyState(element, show, title, message) {
 }
 
 function renderDashboard() {
-  const recent = [...state.pets].sort((first, second) => second.id - first.id).slice(0, 5);
-  $("#recent-pets-body").innerHTML = recent.map((pet) => petRow(pet)).join("");
-  wirePetAvatarImages($("#recent-pets-body"));
-  $("#recent-pets-body").closest(".table-wrap").classList.toggle("hidden", recent.length === 0);
-  $("#recent-empty").classList.toggle("hidden", recent.length !== 0);
+  const today = new Intl.DateTimeFormat("es-HN", {
+    weekday: "long", day: "numeric", month: "long",
+  }).format(new Date());
+  $("#today-label").textContent = today.charAt(0).toUpperCase() + today.slice(1);
+  const recentPet = [...state.pets].sort((first, second) => second.id - first.id)[0];
+  const nextAppointment = state.appointments
+    .filter((appointment) => appointment.estado === "programada")
+    .sort((first, second) => first.fecha_hora.localeCompare(second.fecha_hora))[0];
+  const lastInvoice = [...state.invoices].sort((first, second) =>
+    String(second.creada_en || "").localeCompare(String(first.creada_en || "")),
+  )[0];
+  const activityRows = [
+    recentPet && `<article class="dashboard-activity-row">${petAvatarFor(recentPet)}<div class="dashboard-activity-copy"><strong>Nuevo registro de mascota</strong><span>${escapeHtml(recentPet.nombre)} · ${escapeHtml(speciesLabels[recentPet.especie] ?? "Mascota")}${recentPet.raza ? ` · ${escapeHtml(recentPet.raza)}` : ""}</span></div><span class="dashboard-activity-meta">${escapeHtml(recentPet.raza || "Paciente")}</span><span class="dashboard-activity-dot" aria-hidden="true"></span></article>`,
+    nextAppointment && `<article class="dashboard-activity-row"><span class="activity-kind-icon" aria-hidden="true">▣</span><div class="dashboard-activity-copy"><strong>Cita agendada</strong><span>${escapeHtml(nextAppointment.motivo)} · ${escapeHtml(nextAppointment.mascota)}</span></div><span class="dashboard-activity-meta">${escapeHtml(formatDateTime(nextAppointment.fecha_hora))}</span><span class="dashboard-activity-dot" aria-hidden="true"></span></article>`,
+    lastInvoice && `<article class="dashboard-activity-row"><span class="activity-kind-icon" aria-hidden="true">▱</span><div class="dashboard-activity-copy"><strong>${lastInvoice.producto_id ? "Compra en farmacia" : "Factura registrada"}</strong><span>${escapeHtml(facturaConceptoLabel(lastInvoice))} · ${escapeHtml(lastInvoice.dueno || "Cliente")}</span></div><span class="dashboard-activity-meta">${escapeHtml(formatDateTime(lastInvoice.creada_en))}</span><span class="dashboard-activity-dot" aria-hidden="true"></span></article>`,
+  ].filter(Boolean);
+  $("#recent-activity-list").innerHTML = activityRows.join("");
+  wirePetAvatarImages($("#recent-activity-list"));
+  $("#recent-empty").classList.toggle("hidden", activityRows.length !== 0);
+  const featured = [
+    ...state.foods.filter((item) => item.activo && Number(item.stock) > 0 && normalize(item.categoria).includes("concentrado")).slice(0, 1).map((item) => ({ item, view: "foods", type: "food" })),
+    ...state.accessories.filter((item) => item.activo && Number(item.stock) > 0 && normalize(item.categoria).includes("cama")).slice(0, 1).map((item) => ({ item, view: "accessories", type: "accessory" })),
+    ...state.accessories.filter((item) => item.activo && Number(item.stock) > 0 && normalize(item.categoria).includes("collar")).slice(0, 1).map((item) => ({ item, view: "accessories", type: "accessory" })),
+  ];
+  const featuredProducts = $("#dashboard-featured-products");
+  featuredProducts.innerHTML = featured.map(({ item, view, type }) => {
+    const image = item.imagen_url || catalogPhotoFor(type, item).path;
+    return `<button class="featured-product-card" type="button" data-go="${view}" title="Ver ${escapeHtml(item.nombre)} en el catálogo">
+      <span class="featured-product-image"><img src="${escapeHtml(image)}" alt="" loading="lazy" decoding="async"></span>
+      <span class="featured-product-details"><strong>${escapeHtml(item.nombre)}</strong><span>L ${Number(item.precio).toFixed(2)}</span></span>
+    </button>`;
+  }).join("") || `<p class="featured-products-empty">No hay productos disponibles para mostrar.</p>`;
+  featuredProducts.querySelectorAll("[data-go]").forEach((button) => {
+    button.addEventListener("click", () => showView(button.dataset.go));
+  });
+  $("#featured-products-prev").onclick = () => featuredProducts.scrollBy({ left: -featuredProducts.clientWidth, behavior: "smooth" });
+  $("#featured-products-next").onclick = () => featuredProducts.scrollBy({ left: featuredProducts.clientWidth, behavior: "smooth" });
 }
 
 function renderPets() {
@@ -587,6 +719,13 @@ function render() {
   renderPets();
   renderOwners();
   Object.keys(inventoryResources).forEach(renderInventory);
+  renderConsultations();
+  renderHospitalizations();
+  renderLaboratory();
+  renderProcedures();
+  renderExpenses();
+  renderAudit();
+  renderBilling();
   renderAppointments();
   renderVaccines();
   renderLots();
@@ -621,6 +760,326 @@ function renderAppointments() {
     return `<tr><td>${formatDateTime(appointment.fecha_hora)}</td><td>${escapeHtml(appointment.mascota)}</td><td>${escapeHtml(appointment.veterinario)}</td><td>${escapeHtml(appointment.motivo)}</td><td><span class="species-badge">${escapeHtml(appointment.estado)}</span></td><td><div class="row-actions">${actions}${remove}</div></td></tr>`;
   }).join("");
   setEmptyState($("#appointments-empty"), state.appointments.length === 0);
+  renderReminders();
+}
+
+function renderConsultations() {
+  const pets = state.pets.map((pet) =>
+    `<option value="${pet.id}">${escapeHtml(pet.nombre)} · ${escapeHtml(speciesLabels[pet.especie] ?? "Otro")}</option>`,
+  ).join("");
+  const veterinarians = state.veterinarians.map((vet) =>
+    `<option value="${vet.id}">${escapeHtml(vet.nombre)}</option>`,
+  ).join("");
+  const petSelect = $("#consultation-pet");
+  const selectedPet = petSelect.value;
+  const vetSelect = $("#consultation-vet");
+  const selectedVet = vetSelect.value;
+  petSelect.innerHTML = `<option value="">Selecciona una mascota</option>${pets}`;
+  vetSelect.innerHTML = `<option value="">Selecciona un veterinario</option>${veterinarians}`;
+  if (state.pets.some((pet) => String(pet.id) === selectedPet)) petSelect.value = selectedPet;
+  if (state.veterinarians.some((vet) => String(vet.id) === selectedVet)) vetSelect.value = selectedVet;
+
+  const appointmentSelect = $("#consultation-appointment");
+  const selectedAppointment = appointmentSelect.value;
+  const consultationPetId = Number(petSelect.value);
+  const recordedAppointments = new Set(
+    state.consultations.map((consultation) => consultation.cita_id).filter(Boolean),
+  );
+  const appointments = state.appointments.filter((appointment) =>
+    appointment.estado !== "cancelada"
+    && (!consultationPetId || appointment.mascota_id === consultationPetId)
+    && (!recordedAppointments.has(appointment.id) || String(appointment.id) === selectedAppointment),
+  );
+  appointmentSelect.innerHTML = `<option value="">Sin cita relacionada</option>${appointments.map((appointment) =>
+    `<option value="${appointment.id}">${escapeHtml(appointment.mascota)} · ${formatDateTime(appointment.fecha_hora)}</option>`,
+  ).join("")}`;
+  if (appointments.some((appointment) => String(appointment.id) === selectedAppointment)) {
+    appointmentSelect.value = selectedAppointment;
+  }
+  if (!$("#consultation-form").elements.fecha_hora.value) {
+    $("#consultation-form").elements.fecha_hora.value = localDateTimeValue();
+  }
+
+  const filter = $("#consultation-pet-filter");
+  const selectedFilter = filter.value;
+  filter.innerHTML = `<option value="">Todas las mascotas</option>${pets}`;
+  if (state.pets.some((pet) => String(pet.id) === selectedFilter)) filter.value = selectedFilter;
+  const filtered = filter.value
+    ? state.consultations.filter((consultation) => String(consultation.mascota_id) === filter.value)
+    : state.consultations;
+  $("#consultations-result-count").textContent =
+    `${filtered.length} ${filtered.length === 1 ? "registro" : "registros"}`;
+  $("#consultations-body").innerHTML = filtered.map((consultation) =>
+    `<tr><td>${formatDateTime(consultation.fecha_hora)}</td><td>${escapeHtml(consultation.mascota)}</td><td>${escapeHtml(consultation.veterinario)}</td><td><strong>${escapeHtml(consultation.motivo)}</strong>${consultation.hallazgos ? `<div class="pet-id">${escapeHtml(consultation.hallazgos)}</div>` : ""}</td><td>${consultation.peso_kg == null ? "—" : `${Number(consultation.peso_kg).toFixed(2)} kg`}</td><td>${escapeHtml(consultation.diagnostico || "—")}${consultation.indicaciones ? `<div class="pet-id">Indicaciones: ${escapeHtml(consultation.indicaciones)}</div>` : ""}</td><td>${formatDate(consultation.proxima_revision)}</td></tr>`,
+  ).join("");
+  $("#consultations-body").closest(".table-wrap").classList.toggle("hidden", filtered.length === 0);
+  setEmptyState($("#consultations-empty"), filtered.length === 0);
+}
+
+function renderHospitalizations() {
+  const petSelect = $("#hospitalization-pet");
+  const selectedPet = petSelect.value;
+  petSelect.innerHTML = `<option value="">Selecciona una mascota</option>${state.pets.map((pet) =>
+    `<option value="${pet.id}">${escapeHtml(pet.nombre)} · ${escapeHtml(speciesLabels[pet.especie] ?? "Otro")} · ${escapeHtml(ownerName(pet.dueno_id))}</option>`,
+  ).join("")}`;
+  if (state.pets.some((pet) => String(pet.id) === selectedPet)) petSelect.value = selectedPet;
+
+  for (const selector of ["#hospitalization-vet", "#hospitalization-note-vet"]) {
+    const select = $(selector);
+    const selected = select.value;
+    select.innerHTML = `<option value="">Selecciona un veterinario</option>${state.veterinarians.map((vet) =>
+      `<option value="${vet.id}">${escapeHtml(vet.nombre)}</option>`,
+    ).join("")}`;
+    if (state.veterinarians.some((vet) => String(vet.id) === selected)) select.value = selected;
+  }
+
+  const filter = $("#hospitalizations-filter").value;
+  const records = filter === "active"
+    ? state.hospitalizations.filter((stay) => stay.alta_en === null)
+    : state.hospitalizations;
+  const activeStays = state.hospitalizations.filter((stay) => stay.alta_en === null);
+  const stayOptions = `<option value="">Selecciona un paciente activo</option>${activeStays.map((stay) =>
+    `<option value="${stay.id}">${escapeHtml(stay.mascota)} · ${escapeHtml(stay.espacio)} · ${formatDateTime(stay.ingresada_en)}</option>`,
+  ).join("")}`;
+  for (const selector of ["#hospitalization-note-stay", "#hospitalization-discharge-stay"]) {
+    const select = $(selector);
+    const selected = select.value;
+    select.innerHTML = stayOptions;
+    if (activeStays.some((stay) => String(stay.id) === selected)) select.value = selected;
+  }
+
+  $("#hospitalizations-heading-count").textContent = activeStays.length;
+  $("#hospitalizations-result-count").textContent =
+    `${records.length} ${records.length === 1 ? "registro" : "registros"}`;
+  $("#hospitalizations-body").innerHTML = records.map((stay) => {
+    const notes = stay.notas.length
+      ? stay.notas.map((note) =>
+        `<div class="pet-id">${formatDateTime(note.registrada_en)} · ${escapeHtml(note.veterinario)}${note.temperatura_c == null ? "" : ` · ${Number(note.temperatura_c).toFixed(1)} °C`}${note.peso_kg == null ? "" : ` · ${Number(note.peso_kg).toFixed(2)} kg`}<br>${escapeHtml(note.nota)}</div>`,
+      ).join("")
+      : "Sin seguimientos";
+    const status = stay.alta_en === null
+      ? `<span class="species-badge">Hospitalizado</span>`
+      : `<span class="species-badge">Alta ${formatDateTime(stay.alta_en)}</span><div class="pet-id">${escapeHtml(stay.resumen_alta)}</div>`;
+    const billing = stay.factura_id
+      ? `<span class="species-badge">Factura #${stay.factura_id}</span>`
+      : stay.alta_en !== null
+        ? `<form class="table-inline-form hospitalization-invoice-form" data-id="${stay.id}"><label class="sr-only" for="stay-price-${stay.id}">Precio de hospitalización de ${escapeHtml(stay.mascota)}</label><input id="stay-price-${stay.id}" name="precio_servicio" type="number" min="0.01" step="0.01" placeholder="Monto (L)" required><button class="button button-secondary" type="submit">Facturar</button></form>`
+        : "Al dar de alta";
+    return `<tr><td><strong>${escapeHtml(stay.mascota)}</strong><div class="pet-id">${escapeHtml(speciesLabels[stay.especie] ?? "Otro")} · ingreso ${formatDateTime(stay.ingresada_en)}</div></td><td>${escapeHtml(stay.espacio)}</td><td>${escapeHtml(stay.motivo)}</td><td>${escapeHtml(stay.veterinario)}</td><td>${notes}</td><td>${status}</td><td>${billing}</td></tr>`;
+  }).join("");
+  $("#hospitalizations-body").closest(".table-wrap").classList.toggle("hidden", records.length === 0);
+  setEmptyState($("#hospitalizations-empty"), records.length === 0);
+}
+
+function renderLaboratory() {
+  const petSelect = $("#laboratory-pet");
+  const selectedPet = petSelect.value;
+  const vetSelect = $("#laboratory-vet");
+  const selectedVet = vetSelect.value;
+  petSelect.innerHTML = `<option value="">Selecciona una mascota</option>${state.pets.map((pet) =>
+    `<option value="${pet.id}">${escapeHtml(pet.nombre)} · ${escapeHtml(speciesLabels[pet.especie] ?? "Otro")}</option>`,
+  ).join("")}`;
+  vetSelect.innerHTML = `<option value="">Selecciona un veterinario</option>${state.veterinarians.map((vet) =>
+    `<option value="${vet.id}">${escapeHtml(vet.nombre)}</option>`,
+  ).join("")}`;
+  if (state.pets.some((pet) => String(pet.id) === selectedPet)) petSelect.value = selectedPet;
+  if (state.veterinarians.some((vet) => String(vet.id) === selectedVet)) vetSelect.value = selectedVet;
+  $("#laboratory-result-count").textContent =
+    `${state.laboratory.length} ${state.laboratory.length === 1 ? "prueba" : "pruebas"}`;
+  $("#laboratory-body").innerHTML = state.laboratory.map((test) =>
+    `<tr><td>${formatDateTime(test.solicitada_en)}</td><td><strong>${escapeHtml(test.mascota)}</strong><div class="pet-id">${escapeHtml(speciesLabels[test.especie] ?? "Otro")}</div></td><td>${escapeHtml(test.prueba)}</td><td>${escapeHtml(test.veterinario)}</td><td><span class="species-badge">${escapeHtml(test.estado.replace("_", " "))}</span>${test.resultado ? `<div class="pet-id">${escapeHtml(test.resultado)}</div>` : ""}</td><td><form class="table-inline-form laboratory-result-form" data-id="${test.id}"><select name="estado" aria-label="Estado del análisis ${escapeHtml(test.prueba)}"><option value="solicitado" ${test.estado === "solicitado" ? "selected" : ""}>Solicitado</option><option value="en_proceso" ${test.estado === "en_proceso" ? "selected" : ""}>En proceso</option><option value="listo" ${test.estado === "listo" ? "selected" : ""}>Listo</option><option value="cancelado" ${test.estado === "cancelado" ? "selected" : ""}>Cancelado</option></select><textarea name="resultado" maxlength="4000" rows="2" placeholder="Resultado">${escapeHtml(test.resultado || "")}</textarea><button class="action-button" type="submit" aria-label="Guardar resultado de ${escapeHtml(test.prueba)}">Guardar</button></form></td></tr>`,
+  ).join("");
+  $("#laboratory-body").closest(".table-wrap").classList.toggle("hidden", state.laboratory.length === 0);
+  setEmptyState($("#laboratory-empty"), state.laboratory.length === 0);
+}
+
+function renderProcedures() {
+  const petSelect = $("#procedure-pet");
+  const selectedPet = petSelect.value;
+  const vetSelect = $("#procedure-vet");
+  const selectedVet = vetSelect.value;
+  petSelect.innerHTML = `<option value="">Selecciona una mascota</option>${state.pets.map((pet) =>
+    `<option value="${pet.id}">${escapeHtml(pet.nombre)} · ${escapeHtml(speciesLabels[pet.especie] ?? "Otro")}</option>`,
+  ).join("")}`;
+  vetSelect.innerHTML = `<option value="">Selecciona un veterinario</option>${state.veterinarians.map((vet) =>
+    `<option value="${vet.id}">${escapeHtml(vet.nombre)}</option>`,
+  ).join("")}`;
+  if (state.pets.some((pet) => String(pet.id) === selectedPet)) petSelect.value = selectedPet;
+  if (state.veterinarians.some((vet) => String(vet.id) === selectedVet)) vetSelect.value = selectedVet;
+  if (!$("#procedure-form").elements.fecha_hora.value) {
+    $("#procedure-form").elements.fecha_hora.value = localDateTimeValue();
+  }
+  $("#procedures-result-count").textContent =
+    `${state.procedures.length} ${state.procedures.length === 1 ? "registro" : "registros"}`;
+  $("#procedures-body").innerHTML = state.procedures.map((procedure) =>
+    `<tr><td>${formatDateTime(procedure.fecha_hora)}</td><td>${escapeHtml(procedure.mascota)}</td><td><strong>${escapeHtml(procedure.procedimiento)}</strong></td><td>${escapeHtml(anesthesiaLabels[procedure.tipo_anestesia] || "Sin registrar")}</td><td>${procedure.duracion_minutos ? `${Number(procedure.duracion_minutos)} min` : "—"}</td><td>${escapeHtml(procedure.veterinario)}</td><td>${escapeHtml(procedure.notas || "—")}</td><td><select data-action="procedure-status" data-id="${procedure.id}" aria-label="Estado de ${escapeHtml(procedure.procedimiento)}"><option value="programada" ${procedure.estado === "programada" ? "selected" : ""}>Programada</option><option value="realizada" ${procedure.estado === "realizada" ? "selected" : ""}>Realizada</option><option value="cancelada" ${procedure.estado === "cancelada" ? "selected" : ""}>Cancelada</option></select></td></tr>`,
+  ).join("");
+  $("#procedures-body").closest(".table-wrap").classList.toggle("hidden", state.procedures.length === 0);
+  setEmptyState($("#procedures-empty"), state.procedures.length === 0);
+}
+
+function renderExpenses() {
+  const desde = $("#expenses-from").value;
+  const hasta = $("#expenses-to").value;
+  const fechasInvalidas = Boolean(desde && hasta && desde > hasta);
+  const expenses = fechasInvalidas ? [] : state.expenses.filter((expense) =>
+    (!desde || expense.fecha >= desde) && (!hasta || expense.fecha <= hasta),
+  );
+  const total = expenses.reduce((sum, expense) => sum + Number(expense.monto), 0);
+  $("#expense-period-total").textContent = `L ${total.toFixed(2)}`;
+  $("#expense-period-label").textContent = fechasInvalidas
+    ? "La fecha Desde debe ser anterior a Hasta"
+    : desde && hasta
+      ? `${formatDate(desde)} - ${formatDate(hasta)}`
+      : desde
+        ? `Desde ${formatDate(desde)}`
+        : hasta
+          ? `Hasta ${formatDate(hasta)}`
+          : "Todos los gastos";
+  const categoryTotals = expenses.reduce((totals, expense) => {
+    totals[expense.categoria] = (totals[expense.categoria] || 0) + Number(expense.monto);
+    return totals;
+  }, {});
+  $("#expense-category-summary").innerHTML = Object.entries(categoryTotals)
+    .sort((left, right) => right[1] - left[1])
+    .map(([category, amount]) =>
+      `<div class="expense-category-chip"><span>${escapeHtml(expenseCategoryLabels[category] || category)}</span><strong>L ${amount.toFixed(2)}</strong></div>`,
+    ).join("") || `<span class="expense-summary-empty">Sin gastos para resumir en este período.</span>`;
+  $("#expenses-result-count").textContent =
+    `${expenses.length} ${expenses.length === 1 ? "registro" : "registros"}`;
+  $("#expenses-body").innerHTML = expenses.map((expense) =>
+    `<tr><td>${formatDate(expense.fecha)}</td><td><strong>${escapeHtml(expense.concepto)}</strong></td><td>${escapeHtml(expenseCategoryLabels[expense.categoria] || expense.categoria)}</td><td>L ${Number(expense.monto).toFixed(2)}</td><td>${escapeHtml(expense.proveedor || "Sin proveedor")}</td><td>${escapeHtml(expensePaymentLabels[expense.metodo_pago] || "Sin registrar")}</td><td>${escapeHtml(expense.notas || "—")}</td><td>${escapeHtml(expense.usuario || "—")}</td></tr>`,
+  ).join("");
+  $("#expenses-body").closest(".table-wrap").classList.toggle("hidden", expenses.length === 0);
+  setEmptyState($("#expenses-empty"), expenses.length === 0);
+  if (!$("#expense-date").value) $("#expense-date").value = localDateValue();
+}
+
+function renderAudit() {
+  $("#audit-body").innerHTML = state.audit.map((entry) =>
+    `<tr><td>${formatDateTime(entry.creada_en)}</td><td>${escapeHtml(entry.usuario)}</td><td>${escapeHtml(entry.metodo)}</td><td>${escapeHtml(entry.ruta)}</td><td>${entry.estado_http}</td></tr>`,
+  ).join("");
+  $("#audit-body").closest(".table-wrap").classList.toggle("hidden", state.audit.length === 0);
+  setEmptyState($("#audit-empty"), state.audit.length === 0);
+}
+
+function facturaTipoLabel(invoice) {
+  if (invoice.producto_id) return "Producto de farmacia";
+  if (invoice.hospitalizacion_id) return "Hospitalización";
+  return "Consulta o servicio";
+}
+
+function facturaConceptoLabel(invoice) {
+  return invoice.producto_id
+    ? (invoice.producto_nombre || invoice.concepto)
+    : invoice.concepto;
+}
+
+function renderBilling() {
+  const ownerSelect = $("#invoice-owner");
+  const selectedOwner = ownerSelect.value;
+  ownerSelect.innerHTML = `<option value="">Selecciona un dueño</option>${state.owners.map((owner) =>
+    `<option value="${owner.id}">${escapeHtml(owner.nombre)} · ${escapeHtml(owner.telefono)}</option>`,
+  ).join("")}`;
+  if (state.owners.some((owner) => String(owner.id) === selectedOwner)) ownerSelect.value = selectedOwner;
+
+  const petSelect = $("#invoice-pet");
+  const selectedPet = petSelect.value;
+  const ownerId = Number(ownerSelect.value);
+  const pets = state.pets.filter((pet) => !ownerId || pet.dueno_id === ownerId);
+  petSelect.innerHTML = `<option value="">Sin mascota asociada</option>${pets.map((pet) =>
+    `<option value="${pet.id}">${escapeHtml(pet.nombre)} · ${escapeHtml(ownerName(pet.dueno_id))}</option>`,
+  ).join("")}`;
+  if (pets.some((pet) => String(pet.id) === selectedPet)) petSelect.value = selectedPet;
+
+  const productSelect = $("#invoice-product");
+  const selectedProduct = productSelect.value;
+  const availableProducts = state.products.filter((product) => product.activo && product.stock > 0);
+  productSelect.innerHTML = `<option value="">Sin producto: consulta o servicio</option>${availableProducts.map((product) =>
+    `<option value="${product.id}">${escapeHtml(product.nombre)} · L ${Number(product.precio).toFixed(2)} · ${product.stock} disponibles</option>`,
+  ).join("")}`;
+  if (availableProducts.some((product) => String(product.id) === selectedProduct)) {
+    productSelect.value = selectedProduct;
+  }
+  const hasProduct = Boolean(productSelect.value);
+  const conceptInput = $("#invoice-form").elements.concepto;
+  const selectedProductRecord = availableProducts.find(
+    (product) => String(product.id) === productSelect.value,
+  );
+  if (selectedProductRecord) {
+    conceptInput.value = selectedProductRecord.nombre;
+    conceptInput.readOnly = true;
+  } else {
+    conceptInput.readOnly = false;
+  }
+  $("#invoice-quantity-field").classList.toggle("hidden", !hasProduct);
+  $("#invoice-price-field").classList.toggle("hidden", hasProduct);
+  $("#invoice-form").elements.precio_servicio.required = !hasProduct;
+  updateInvoiceTotalPreview();
+
+  const pendingInvoices = state.invoices.filter((invoice) => invoice.saldo > 0);
+  const paymentSelect = $("#payment-invoice");
+  const selectedInvoice = paymentSelect.value;
+  paymentSelect.innerHTML = `<option value="">Selecciona una factura pendiente</option>${pendingInvoices.map((invoice) =>
+    `<option value="${invoice.id}">${escapeHtml(invoice.folio)} · ${escapeHtml(invoice.dueno)} · saldo L ${Number(invoice.saldo).toFixed(2)}</option>`,
+  ).join("")}`;
+  if (pendingInvoices.some((invoice) => String(invoice.id) === selectedInvoice)) {
+    paymentSelect.value = selectedInvoice;
+  }
+
+  $("#invoices-result-count").textContent =
+    `${state.invoices.length} ${state.invoices.length === 1 ? "factura" : "facturas"}`;
+  const balance = state.invoices.reduce((sum, invoice) => sum + Number(invoice.saldo), 0);
+  $("#invoice-balance-summary").textContent = `Saldo pendiente: L ${balance.toFixed(2)}`;
+  const income = state.invoices.reduce((sum, invoice) => sum + Number(invoice.pagado), 0);
+  const expenses = state.expenses.reduce((sum, expense) => sum + Number(expense.monto), 0);
+  $("#financial-income-total").textContent = `L ${income.toFixed(2)}`;
+  $("#financial-expense-total").textContent = `L ${expenses.toFixed(2)}`;
+  $("#financial-balance-total").textContent = `L ${(income - expenses).toFixed(2)}`;
+  $("#invoices-body").innerHTML = state.invoices.map((invoice) => {
+    const statusLabels = { pagada: "Pagada", parcial: "Pago parcial", pendiente: "Pendiente" };
+    const concept = facturaConceptoLabel(invoice);
+    return `<tr><td><strong>${escapeHtml(invoice.folio)}</strong></td><td>${formatDateTime(invoice.creada_en)}</td><td>${escapeHtml(invoice.dueno)}${invoice.mascota ? `<div class="pet-id">${escapeHtml(invoice.mascota)}</div>` : ""}</td><td><div class="pet-id">${facturaTipoLabel(invoice)}</div><strong>${escapeHtml(concept)}</strong>${invoice.producto_id ? `<div class="pet-id">${invoice.cantidad} unidad(es)</div>` : ""}</td><td>L ${Number(invoice.total).toFixed(2)}</td><td>L ${Number(invoice.pagado).toFixed(2)}</td><td>L ${Number(invoice.saldo).toFixed(2)}</td><td><span class="species-badge${invoice.estado_pago === "pendiente" ? " low" : ""}">${statusLabels[invoice.estado_pago]}</span></td><td><button class="action-button" type="button" data-action="print-invoice" data-id="${invoice.id}" aria-label="Imprimir factura ${escapeHtml(invoice.folio)}" title="Imprimir comprobante">⎙</button></td></tr>`;
+  }).join("");
+  $("#invoices-body").closest(".table-wrap").classList.toggle("hidden", state.invoices.length === 0);
+  setEmptyState($("#invoices-empty"), state.invoices.length === 0);
+}
+
+function updateInvoiceTotalPreview() {
+  const form = $("#invoice-form");
+  const product = state.products.find(
+    (item) => String(item.id) === form.elements.producto_id.value,
+  );
+  const total = product
+    ? Number(product.precio) * Number(form.elements.cantidad.value || 1)
+    : Number(form.elements.precio_servicio.value || 0);
+  $("#invoice-total-preview").textContent = `L ${total.toFixed(2)}`;
+}
+
+function renderReminders() {
+  const now = new Date();
+  const appointmentLimit = new Date(now);
+  appointmentLimit.setDate(appointmentLimit.getDate() + 14);
+  const upcomingAppointments = state.appointments.filter((appointment) => {
+    if (appointment.estado !== "programada") return false;
+    const appointmentDate = new Date(appointment.fecha_hora.replace(" ", "T"));
+    return appointmentDate >= now && appointmentDate <= appointmentLimit;
+  }).map((appointment) => ({
+    date: appointment.fecha_hora,
+    title: `Cita · ${appointment.mascota}`,
+    detail: `${appointment.veterinario} · ${appointment.motivo}`,
+  }));
+  const upcomingVaccines = state.vaccineReminders.map((vaccine) => ({
+    date: vaccine.proxima_dosis,
+    title: `Vacuna · ${vaccine.mascota}`,
+    detail: vaccine.vacuna,
+  }));
+  const reminders = [...upcomingAppointments, ...upcomingVaccines]
+    .sort((first, second) => first.date.localeCompare(second.date));
+  $("#reminders-body").innerHTML = reminders.map((reminder) =>
+    `<article class="reminder-card"><span class="reminder-icon" aria-hidden="true">${reminder.title.startsWith("Cita") ? "◷" : "＋"}</span><div><strong>${escapeHtml(reminder.title)}</strong><p>${escapeHtml(reminder.detail)}</p></div><time>${reminder.date.length === 10 ? formatDate(reminder.date) : formatDateTime(reminder.date)}</time></article>`,
+  ).join("");
+  setEmptyState($("#reminders-empty"), reminders.length === 0);
 }
 
 function renderVaccines() {
@@ -662,9 +1121,13 @@ function renderReports() {
   $("#report-vaccines").textContent = report.vacunas_proximas ?? "—";
   $("#report-expiring").textContent = report.lotes_por_vencer ?? "—";
   $("#report-low-stock").textContent = report.productos_stock_bajo ?? "—";
-  $("#report-inventory-value").textContent = report.valor_inventario === undefined
+  $("#report-inventory-value").textContent = report.valor_inventario == null
     ? "—"
     : `L ${Number(report.valor_inventario).toFixed(2)}`;
+  const billingStats = $("#report-billing");
+  billingStats.textContent = report.facturas_pendientes == null
+    ? "—"
+    : `${report.facturas_pendientes} · L ${Number(report.saldo_facturas_pendientes).toFixed(2)}`;
   const roleOptions = [["administrador", "Administración"], ["veterinario", "Veterinario"], ["recepcion", "Recepción"]];
   $("#users-body").innerHTML = state.users.map((user) => {
     const isCurrentUser = user.id === state.user?.id;
@@ -685,8 +1148,12 @@ function renderPharmacyStats() {
 
 async function loadData(showMessage = false) {
   try {
+    const isVet = state.user?.rol === "veterinario" || state.user?.rol === "administrador";
+    const isAdmin = state.user?.rol === "administrador";
+    const canBill = state.user?.rol === "recepcion" || isAdmin;
     const [owners, pets, accessories, products, foods, treatments, appointments,
-      vaccines, veterinarians, lots, report, users] = await Promise.all([
+      consultations, hospitalizations, invoices, vaccines, vaccineReminders,
+      veterinarians, lots, report, users, laboratory, procedures, expenses, audit, expiringLots] = await Promise.all([
       api("/duenos/"),
       api("/mascotas/"),
       api("/accesorios/"),
@@ -694,11 +1161,20 @@ async function loadData(showMessage = false) {
       api("/alimentos/"),
       api("/tratamientos/"),
       api("/citas/"),
+      isVet ? api("/consultas/") : Promise.resolve([]),
+      isVet ? api("/hospitalizaciones/") : Promise.resolve([]),
+      canBill ? api("/facturas/") : Promise.resolve([]),
       api("/vacunas/"),
+      api("/vacunas/proximas?dias=30"),
       api("/veterinarios/"),
       api("/lotes-farmacia/"),
       api("/reportes/resumen"),
-      state.user?.rol === "administrador" ? api("/auth/usuarios") : Promise.resolve([]),
+      isAdmin ? api("/auth/usuarios") : Promise.resolve([]),
+      isVet ? api("/laboratorio/") : Promise.resolve([]),
+      isVet ? api("/procedimientos/") : Promise.resolve([]),
+      isAdmin ? api("/gastos-clinica/") : Promise.resolve([]),
+      isAdmin ? api("/auditoria/") : Promise.resolve([]),
+      api("/lotes-farmacia/por-vencer?dias=30").catch(() => []),
     ]);
     state.owners = owners;
     state.pets = pets;
@@ -707,17 +1183,27 @@ async function loadData(showMessage = false) {
     state.foods = foods;
     state.treatments = treatments;
     state.appointments = appointments;
+    state.consultations = consultations;
+    state.hospitalizations = hospitalizations;
+    state.invoices = invoices;
     state.vaccines = vaccines;
+    state.vaccineReminders = vaccineReminders;
     state.veterinarians = veterinarians;
     state.lots = lots;
+    state.expiringLots = Array.isArray(expiringLots) ? expiringLots : (expiringLots?.por_vencer || []);
     state.report = report;
     state.users = users;
+    state.laboratory = laboratory;
+    state.procedures = procedures;
+    state.expenses = expenses;
+    state.audit = audit;
     render();
     if (showMessage) toast("Datos actualizados correctamente.");
   } catch (error) {
     toast(`No se pudieron cargar los datos: ${error.message}`, "error");
     $("#owner-stat").textContent = "!";
     $("#pet-stat").textContent = "!";
+    if ($("#expiring-lots-stat")) $("#expiring-lots-stat").textContent = "!";
   }
 }
 
@@ -734,17 +1220,23 @@ function actualizarPerfil(user) {
   $("#assistant-launcher").classList.remove("hidden");
   const isAdmin = user.rol === "administrador";
   const isVeterinarian = user.rol === "veterinario" || isAdmin;
+  const canBill = user.rol === "recepcion" || isAdmin;
   document.querySelectorAll(".admin-only").forEach((element) => {
     element.classList.toggle("hidden", !isAdmin);
   });
   document.querySelectorAll(".veterinarian-only").forEach((element) => {
     element.classList.toggle("hidden", !isVeterinarian);
   });
+  document.querySelectorAll(".billing-only").forEach((element) => {
+    element.classList.toggle("hidden", !canBill);
+  });
   $("#add-treatment-button").classList.toggle("hidden", !isVeterinarian);
 }
 
 async function mostrarSistema(user) {
   actualizarPerfil(user);
+  window.scrollTo(0, 0);
+  document.body.classList.add("dashboard-active");
   $("#login-error").classList.add("hidden");
   $("#login-gate").classList.add("hidden");
   $("#app-shell").classList.remove("hidden");
@@ -832,6 +1324,139 @@ $("#vaccine-form").addEventListener("submit", enviarFormulario(
   }),
 ));
 
+$("#consultation-form").addEventListener("submit", enviarFormulario(
+  $("#consultation-form"),
+  "/consultas/",
+  (data) => ({
+    ...data,
+    mascota_id: Number(data.mascota_id),
+    veterinario_id: Number(data.veterinario_id),
+    cita_id: data.cita_id ? Number(data.cita_id) : null,
+    peso_kg: data.peso_kg ? Number(data.peso_kg) : null,
+    temperatura_c: data.temperatura_c ? Number(data.temperatura_c) : null,
+    hallazgos: data.hallazgos || null,
+    diagnostico: data.diagnostico || null,
+    indicaciones: data.indicaciones || null,
+    proxima_revision: data.proxima_revision || null,
+  }),
+));
+
+$("#hospitalization-form").addEventListener("submit", enviarFormulario(
+  $("#hospitalization-form"),
+  "/hospitalizaciones/",
+  (data) => ({
+    ...data,
+    mascota_id: Number(data.mascota_id),
+    veterinario_id: Number(data.veterinario_id),
+  }),
+));
+
+$("#hospitalization-note-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  if (!form.reportValidity()) return;
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const data = Object.fromEntries(new FormData(form).entries());
+    await api(`/hospitalizaciones/${Number(data.hospitalizacion_id)}/notas`, {
+      method: "POST",
+      body: JSON.stringify({
+        veterinario_id: Number(data.veterinario_id),
+        temperatura_c: data.temperatura_c ? Number(data.temperatura_c) : null,
+        peso_kg: data.peso_kg ? Number(data.peso_kg) : null,
+        nota: data.nota,
+      }),
+    });
+    form.reset();
+    await loadData();
+    toast("Seguimiento de hospitalización guardado.");
+  } catch (error) {
+    toast(`No se pudo guardar el seguimiento: ${error.message}`, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("#hospitalization-discharge-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  if (!form.reportValidity()) return;
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const data = Object.fromEntries(new FormData(form).entries());
+    const result = await api(`/hospitalizaciones/${Number(data.hospitalizacion_id)}/alta`, {
+      method: "POST",
+      body: JSON.stringify({
+        resumen_alta: data.resumen_alta,
+        precio_servicio: Number(data.precio_servicio),
+      }),
+    });
+    form.reset();
+    await loadData();
+    toast(`Alta registrada y factura #${result.factura_id} generada.`);
+  } catch (error) {
+    toast(`No se pudo registrar el alta: ${error.message}`, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("#invoice-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  if (!form.reportValidity()) return;
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const data = Object.fromEntries(new FormData(form).entries());
+    const productId = data.producto_id ? Number(data.producto_id) : null;
+    await api("/facturas/", {
+      method: "POST",
+      body: JSON.stringify({
+        dueno_id: Number(data.dueno_id),
+        mascota_id: data.mascota_id ? Number(data.mascota_id) : null,
+        producto_id: productId,
+        concepto: data.concepto,
+        cantidad: productId ? Number(data.cantidad) : 1,
+        precio_servicio: productId ? null : Number(data.precio_servicio),
+      }),
+    });
+    form.reset();
+    await loadData();
+    toast(productId
+      ? "Factura emitida y existencias actualizadas."
+      : "Factura de consulta o servicio emitida.");
+  } catch (error) {
+    toast(`No se pudo emitir la factura: ${error.message}`, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("#payment-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  if (!form.reportValidity()) return;
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const data = Object.fromEntries(new FormData(form).entries());
+    await api(`/facturas/${Number(data.factura_id)}/pagos`, {
+      method: "POST",
+      body: JSON.stringify({ monto: Number(data.monto), metodo: data.metodo }),
+    });
+    form.reset();
+    await loadData();
+    toast("Pago registrado correctamente.");
+  } catch (error) {
+    toast(`No se pudo registrar el pago: ${error.message}`, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
 $("#lot-form").addEventListener("submit", enviarFormulario(
   $("#lot-form"),
   "/lotes-farmacia/",
@@ -847,6 +1472,133 @@ $("#user-form").addEventListener("submit", enviarFormulario(
   $("#user-form"),
   "/auth/usuarios",
 ));
+
+$("#laboratory-form").addEventListener("submit", enviarFormulario(
+  $("#laboratory-form"),
+  "/laboratorio/",
+  (data) => ({
+    mascota_id: Number(data.mascota_id),
+    veterinario_id: Number(data.veterinario_id),
+    prueba: data.prueba.trim(),
+  }),
+));
+
+$("#procedure-form").addEventListener("submit", enviarFormulario(
+  $("#procedure-form"),
+  "/procedimientos/",
+  (data) => ({
+    mascota_id: Number(data.mascota_id),
+    veterinario_id: Number(data.veterinario_id),
+    procedimiento: data.procedimiento.trim(),
+    fecha_hora: data.fecha_hora,
+    tipo_anestesia: data.tipo_anestesia || null,
+    duracion_minutos: data.duracion_minutos ? Number(data.duracion_minutos) : null,
+    estado: data.estado || "programada",
+    notas: data.notas?.trim() || null,
+  }),
+));
+
+$("#expense-form").addEventListener("submit", enviarFormulario(
+  $("#expense-form"),
+  "/gastos-clinica/",
+  (data) => ({
+    concepto: data.concepto.trim(),
+    categoria: data.categoria,
+    monto: Number(data.monto),
+    fecha: data.fecha,
+    notas: data.notas?.trim() || null,
+    proveedor: data.proveedor?.trim() || null,
+    metodo_pago: data.metodo_pago || null,
+  }),
+));
+
+$("#expenses-from").addEventListener("change", renderExpenses);
+$("#expenses-to").addEventListener("change", renderExpenses);
+$("#expenses-clear-filters").addEventListener("click", () => {
+  $("#expenses-from").value = "";
+  $("#expenses-to").value = "";
+  renderExpenses();
+});
+
+$("#laboratory-body").addEventListener("submit", async (event) => {
+  const form = event.target.closest(".laboratory-result-form");
+  if (!form) return;
+  event.preventDefault();
+  const id = form.dataset.id;
+  const button = form.querySelector('button[type="submit"]');
+  const originalText = button.textContent;
+  button.disabled = true;
+  button.textContent = "…";
+  try {
+    const estado = form.elements.estado.value;
+    const resultado = form.elements.resultado.value.trim() || null;
+    await api(`/laboratorio/${id}`, {
+      method: "PUT",
+      body: JSON.stringify({ estado, resultado }),
+    });
+    await loadData();
+    toast("Resultado de laboratorio actualizado.");
+  } catch (error) {
+    toast(`No se pudo actualizar: ${error.message}`, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = originalText;
+  }
+});
+
+$("#procedures-body").addEventListener("change", async (event) => {
+  const select = event.target.closest('[data-action="procedure-status"]');
+  if (!select) return;
+  const id = Number(select.dataset.id);
+  const procedure = state.procedures.find((item) => item.id === id);
+  if (!procedure) return;
+  const originalStatus = procedure.estado;
+  try {
+    await api(`/procedimientos/${id}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        mascota_id: procedure.mascota_id,
+        veterinario_id: procedure.veterinario_id,
+        procedimiento: procedure.procedimiento,
+        fecha_hora: procedure.fecha_hora,
+        tipo_anestesia: procedure.tipo_anestesia || null,
+        duracion_minutos: procedure.duracion_minutos || null,
+        estado: select.value,
+        notas: procedure.notas,
+      }),
+    });
+    procedure.estado = select.value;
+    toast("Estado del procedimiento actualizado.");
+  } catch (error) {
+    select.value = originalStatus;
+    toast(`No se pudo actualizar el estado: ${error.message}`, "error");
+  }
+});
+
+$("#hospitalizations-body").addEventListener("submit", async (event) => {
+  const form = event.target.closest(".hospitalization-invoice-form");
+  if (!form) return;
+  event.preventDefault();
+  const id = form.dataset.id;
+  const button = form.querySelector('button[type="submit"]');
+  const originalText = button.textContent;
+  button.disabled = true;
+  button.textContent = "…";
+  try {
+    const precio = Number(form.elements.precio_servicio.value);
+    await api(`/hospitalizaciones/${id}/facturar`, {
+      method: "POST",
+      body: JSON.stringify({ precio_servicio: precio }),
+    });
+    await loadData();
+    toast("Factura de hospitalización emitida correctamente.");
+  } catch (error) {
+    toast(`No se pudo emitir la factura: ${error.message}`, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = originalText;
+  }
+});
 
 $("#users-body").addEventListener("change", async (event) => {
   const select = event.target.closest('[data-action="change-user-role"]');
@@ -941,6 +1693,35 @@ $("#appointments-body").addEventListener("click", async (event) => {
   } catch (error) {
     toast(`No se pudo actualizar la cita: ${error.message}`, "error");
   }
+});
+
+$("#consultation-pet-filter").addEventListener("change", renderConsultations);
+$("#consultation-pet").addEventListener("change", renderConsultations);
+$("#hospitalizations-filter").addEventListener("change", renderHospitalizations);
+$("#invoice-owner").addEventListener("change", renderBilling);
+$("#invoice-product").addEventListener("change", () => {
+  const conceptInput = $("#invoice-form").elements.concepto;
+  if (!$("#invoice-product").value && conceptInput.readOnly) conceptInput.value = "";
+  renderBilling();
+});
+$("#invoice-form").elements.cantidad.addEventListener("input", updateInvoiceTotalPreview);
+$("#invoice-form").elements.precio_servicio.addEventListener("input", updateInvoiceTotalPreview);
+
+$("#invoices-body").addEventListener("click", (event) => {
+  const button = event.target.closest('[data-action="print-invoice"]');
+  if (!button) return;
+  const invoice = state.invoices.find((item) => item.id === Number(button.dataset.id));
+  if (!invoice) return;
+  const printWindow = window.open("", "_blank");
+  if (!printWindow) {
+    toast("Permite las ventanas emergentes para imprimir el comprobante.", "error");
+    return;
+  }
+  const paymentRows = invoice.pagos.map((payment) =>
+    `<tr><td>${formatDateTime(payment.pagado_en)}</td><td>${escapeHtml(payment.metodo)}</td><td>L ${Number(payment.monto).toFixed(2)}</td></tr>`,
+  ).join("");
+  printWindow.document.write(`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${escapeHtml(invoice.folio)} · ZEUS VET</title><style>body{font:15px Arial,sans-serif;max-width:760px;margin:40px auto;color:#20352a}header{border-bottom:2px solid #39785a;padding-bottom:14px}h1{margin:0;color:#285d43}small{color:#718078}table{width:100%;border-collapse:collapse;margin:24px 0}th,td{text-align:left;padding:10px;border-bottom:1px solid #dfe7e0}th{color:#718078}.total{font-weight:bold;font-size:18px}.right{text-align:right}</style></head><body><header><h1>ZEUS VET</h1><small>Comprobante de cobro</small></header><p><strong>Folio:</strong> ${escapeHtml(invoice.folio)}<br><strong>Fecha:</strong> ${formatDateTime(invoice.creada_en)}<br><strong>Dueño:</strong> ${escapeHtml(invoice.dueno)} · ${escapeHtml(invoice.telefono)}<br><strong>Mascota:</strong> ${escapeHtml(invoice.mascota || "No asociada")}</p><table><thead><tr><th>Tipo</th><th>Concepto</th><th>Cantidad</th><th class="right">Total</th></tr></thead><tbody><tr><td>${facturaTipoLabel(invoice)}</td><td>${escapeHtml(facturaConceptoLabel(invoice))}</td><td>${invoice.cantidad}</td><td class="right">L ${Number(invoice.total).toFixed(2)}</td></tr></tbody></table><p>Pagado: L ${Number(invoice.pagado).toFixed(2)}<br>Saldo: L ${Number(invoice.saldo).toFixed(2)}</p><h2>Pagos recibidos</h2><table><thead><tr><th>Fecha</th><th>Método</th><th>Monto</th></tr></thead><tbody>${paymentRows || '<tr><td colspan="3">Sin pagos registrados</td></tr>'}</tbody></table><p class="total">Estado: ${escapeHtml(invoice.estado_pago)}</p><script>window.addEventListener("load",()=>window.print())</script></body></html>`);
+  printWindow.document.close();
 });
 
 document.addEventListener("click", async (event) => {
@@ -1243,6 +2024,11 @@ $("#empty-add-pet").addEventListener("click", () => $("#add-pet-button").click()
 $("#refresh-button").addEventListener("click", () => loadData(true));
 $("#pets-search").addEventListener("input", renderPets);
 $("#owners-search").addEventListener("input", renderOwners);
+$("#clinic-global-search").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  buscarGlobalEnClinica(event.currentTarget.value);
+});
 $("#treatment-species-filter").addEventListener("change", () => renderInventory("treatment"));
 for (const type of ["accessory", "product", "food"]) {
   const resource = inventoryResources[type];

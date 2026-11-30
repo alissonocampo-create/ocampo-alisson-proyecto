@@ -2,6 +2,8 @@ import sqlite3
 from collections.abc import Generator
 from pathlib import Path
 
+from migraciones_gastos import migrar_gastos_clinica
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATABASE_PATH = PROJECT_ROOT / "clinica_veterinaria.db"
 SCHEMA_PATH = PROJECT_ROOT / "crear_bd.sql"
@@ -29,10 +31,35 @@ TREATMENT_DEMO_MIGRATION_PATH = (
     / "migraciones"
     / "006_tratamientos_demo.sql"
 )
+TREATMENT_LABEL_MIGRATION_PATH = (
+    Path(__file__).resolve().parent
+    / "migraciones"
+    / "011_etiquetas_tratamientos.sql"
+)
 FARM_ANIMAL_MIGRATION_PATH = (
     Path(__file__).resolve().parent
     / "migraciones"
     / "007_mascotas_granja.sql"
+)
+CLINICAL_BILLING_MIGRATION_PATH = (
+    Path(__file__).resolve().parent
+    / "migraciones"
+    / "008_historial_y_cobros.sql"
+)
+HOSPITALIZATION_MIGRATION_PATH = (
+    Path(__file__).resolve().parent
+    / "migraciones"
+    / "009_hospitalizacion.sql"
+)
+CLINIC_MODULES_MIGRATION_PATH = (
+    Path(__file__).resolve().parent
+    / "migraciones"
+    / "010_modulos_clinica.sql"
+)
+PHARMACY_MEDICATIONS_MIGRATION_PATH = (
+    Path(__file__).resolve().parent
+    / "migraciones"
+    / "012_catalogo_medicamentos.sql"
 )
 CATALOG_TABLES = ("accesorios", "productos_veterinarios", "alimentos")
 REQUIRED_TABLES = {
@@ -122,6 +149,11 @@ def initialize_database() -> None:
             + TREATMENT_DEMO_MIGRATION_PATH.read_text(encoding="utf-8")
             + "\nCOMMIT;"
         )
+        connection.executescript(
+            "BEGIN;\n"
+            + TREATMENT_LABEL_MIGRATION_PATH.read_text(encoding="utf-8")
+            + "\nCOMMIT;"
+        )
         schema_migrations_exist = connection.execute(
             "SELECT 1 FROM sqlite_master "
             "WHERE type = 'table' AND name = 'migraciones_esquema'"
@@ -138,6 +170,57 @@ def initialize_database() -> None:
             connection.executescript(
                 FARM_ANIMAL_MIGRATION_PATH.read_text(encoding="utf-8")
             )
+        connection.executescript(
+            "BEGIN;\n"
+            + CLINICAL_BILLING_MIGRATION_PATH.read_text(encoding="utf-8")
+            + "\nCOMMIT;"
+        )
+        connection.executescript(
+            "BEGIN;\n"
+            + HOSPITALIZATION_MIGRATION_PATH.read_text(encoding="utf-8")
+            + "\nCOMMIT;"
+        )
+        connection.executescript(
+            "BEGIN;\n"
+            + CLINIC_MODULES_MIGRATION_PATH.read_text(encoding="utf-8")
+            + "\nCOMMIT;"
+        )
+        invoice_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(facturas)")
+        }
+        if "hospitalizacion_id" not in invoice_columns:
+            connection.execute(
+                """
+                ALTER TABLE facturas
+                ADD COLUMN hospitalizacion_id INTEGER
+                REFERENCES hospitalizaciones(id) ON DELETE RESTRICT
+                """
+            )
+        connection.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_facturas_hospitalizacion
+            ON facturas(hospitalizacion_id)
+            WHERE hospitalizacion_id IS NOT NULL
+            """
+        )
+        procedure_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(procedimientos)")
+        }
+        if "tipo_anestesia" not in procedure_columns:
+            connection.execute(
+                "ALTER TABLE procedimientos ADD COLUMN tipo_anestesia TEXT"
+            )
+        if "duracion_minutos" not in procedure_columns:
+            connection.execute(
+                """ALTER TABLE procedimientos ADD COLUMN duracion_minutos INTEGER
+                   CHECK (duracion_minutos IS NULL OR duracion_minutos > 0)"""
+            )
+        connection.executescript(
+            "BEGIN;\n"
+            + PHARMACY_MEDICATIONS_MIGRATION_PATH.read_text(encoding="utf-8")
+            + "\nCOMMIT;"
+        )
+        migrar_gastos_clinica(connection)
 
 
 def get_connection() -> sqlite3.Connection:

@@ -8,3 +8,6 @@ __pycache__/
 *.sqlite3
 /api_veterinaria/static/images/uploads/
 *.zip
+.env
+/api_veterinaria/clinica_veterinaria_pre_*.db
+/api_veterinaria/static_pre_rediseno_20261126/
