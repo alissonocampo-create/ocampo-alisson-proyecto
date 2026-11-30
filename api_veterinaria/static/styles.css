@@ -4538,3 +4538,7 @@ tbody tr:hover {
   :root[data-theme="dark"] .topbar { height: 58px; padding: 0 14px; }
   :root[data-theme="dark"] .clinic-global-search { width: min(55vw, 310px); min-height: 39px; padding: 0 10px; }
 }
+
+/* Red error notices must not inherit the green dark-theme toast surface. */
+.toast.error { background: #fff0f0; border-color: #e2a5a5; border-left-color: #c64141; color: #642b2b; }
+:root[data-theme="dark"] .toast.error { background: #3b2024; border-color: #75434a; border-left-color: #ef7778; color: #ffe2e2; }
