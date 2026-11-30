@@ -4542,3 +4542,14 @@ tbody tr:hover {
 /* Red error notices must not inherit the green dark-theme toast surface. */
 .toast.error { background: #fff0f0; border-color: #e2a5a5; border-left-color: #c64141; color: #642b2b; }
 :root[data-theme="dark"] .toast.error { background: #3b2024; border-color: #75434a; border-left-color: #ef7778; color: #ffe2e2; }
+
+/* Consistent touch targets and destructive-action cues. */
+.button { min-height: 44px; }
+.icon-button, .theme-button { min-width: 44px; min-height: 44px; }
+.action-button { width: 44px; height: 44px; border-radius: 10px; transition: color .18s ease, background .18s ease, border-color .18s ease, transform .18s ease; }
+.action-button:active { transform: scale(.96); }
+.form-field input, .form-field select, .search-box { min-height: 44px; }
+.action-button.delete { color: #a43c43; background: #fff3f3; border-color: #f0cdd0; }
+.action-button.delete:hover { color: #8b2931; background: #ffe6e7; border-color: #e8adb1; }
+:root[data-theme="dark"] .action-button.delete { color: #ffb4b8; background: #3b2528; border-color: #73414a; }
+:root[data-theme="dark"] .action-button.delete:hover { color: #ffd5d7; background: #4a2a2e; border-color: #98606a; }
